@@ -1,0 +1,34 @@
+name = "shaye-couture"
+compatibility_date = "2025-01-01"
+pages_build_output_dir = "dist"
+
+# --- D1 (database) ----------------------------------------------------------
+# Create with:  wrangler d1 create shaye-couture
+# Then copy the generated database_id below.
+[[d1_databases]]
+binding = "DB"
+database_name = "shaye-couture"
+database_id = "cdd486e3-54b5-4c04-8c07-63477b8a313c"
+
+# --- R2 (file uploads: valid IDs, payment proofs) ---------------------------
+# Create with:  wrangler r2 bucket create shaye-couture-uploads
+[[r2_buckets]]
+binding = "UPLOADS"
+bucket_name = "shaye-couture-uploads"
+
+# --- Workers AI (customer chatbot, dress recommendations, admin assistant) ---
+# No separate provisioning needed — this binding is available on any
+# Cloudflare account, free tier included.
+[ai]
+binding = "AI"
+
+# Model used for all AI features. Cloudflare periodically deprecates/renames
+# models — if you see an error like "@cf/... was deprecated", check
+# https://developers.cloudflare.com/workers-ai/models/ for a current
+# text-generation model and update this value (no code change needed).
+[vars]
+AI_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+
+# --- Secrets (do NOT put real values here; set via `wrangler pages secret put`) ---
+# OWNER_PASSWORD        - 12+ character owner dashboard password
+# OWNER_SESSION_SECRET  - random long string used to sign the session cookie

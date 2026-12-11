@@ -1,0 +1,2 @@
+OWNER_PASSWORD=change-this-12-chars-minimum
+OWNER_SESSION_SECRET=change-this-to-a-long-random-string

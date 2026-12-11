@@ -1,0 +1,21 @@
+{
+  "name": "shaye-couture",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "pages:dev": "wrangler pages dev dist",
+    "pages:deploy": "wrangler pages deploy dist",
+    "db:migrate:local": "wrangler d1 execute shaye-couture --local --file=migrations/0001_init.sql && wrangler d1 execute shaye-couture --local --file=migrations/0002_dress_tables.sql",
+    "db:migrate:remote": "wrangler d1 execute shaye-couture --remote --file=migrations/0001_init.sql && wrangler d1 execute shaye-couture --remote --file=migrations/0002_dress_tables.sql"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^4.0.0",
+    "svelte": "^5.0.0",
+    "vite": "^5.4.0",
+    "wrangler": "^3.90.0"
+  }
+}
