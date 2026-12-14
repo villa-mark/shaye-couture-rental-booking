@@ -5,7 +5,7 @@
 <div class="row">
   <img class="thumb" src={dress.image || dress.image2 || ""} alt="" />
   <div class="info">
-    <div class="name">{dress.name}</div>
+    <div class="name">{dress.name}{#if dress.code}<span class="code"> · {dress.code}</span>{/if}</div>
     <div class="meta">
       {dress.category} · {dress.style || "Regular Collection"} · {dress.size}<br />
       {dress.status} · 2d ₱{dress.price2} / 3d ₱{dress.price3}
@@ -35,6 +35,10 @@
   }
   .name {
     font: 17px Georgia, serif;
+  }
+  .code {
+    font: 11px Arial, sans-serif;
+    color: var(--muted);
   }
   .meta {
     font-size: 11px;

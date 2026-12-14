@@ -10,7 +10,19 @@
     "pages:dev": "wrangler pages dev dist",
     "pages:deploy": "wrangler pages deploy dist",
     "db:migrate:local": "wrangler d1 execute shaye-couture --local --file=migrations/0001_init.sql && wrangler d1 execute shaye-couture --local --file=migrations/0002_dress_tables.sql",
-    "db:migrate:remote": "wrangler d1 execute shaye-couture --remote --file=migrations/0001_init.sql && wrangler d1 execute shaye-couture --remote --file=migrations/0002_dress_tables.sql"
+    "db:migrate:remote": "wrangler d1 execute shaye-couture --remote --file=migrations/0001_init.sql && wrangler d1 execute shaye-couture --remote --file=migrations/0002_dress_tables.sql",
+    "db:import-inventory:local": "wrangler d1 execute shaye-couture --local --file=migrations/0003_dress_code_and_csv_import.sql",
+    "db:import-inventory:remote": "wrangler d1 execute shaye-couture --remote --file=migrations/0003_dress_code_and_csv_import.sql",
+    "db:import-history:local": "wrangler d1 execute shaye-couture --local --file=migrations/0004_import_existing_data.sql",
+    "db:import-history:remote": "wrangler d1 execute shaye-couture --remote --file=migrations/0004_import_existing_data.sql",
+    "db:import-form-responses:local": "wrangler d1 execute shaye-couture --local --file=migrations/0005_import_form_responses.sql",
+    "db:import-form-responses:remote": "wrangler d1 execute shaye-couture --remote --file=migrations/0005_import_form_responses.sql",
+    "db:add-booking-times:local": "wrangler d1 execute shaye-couture --local --file=migrations/0006_booking_times.sql",
+    "db:add-booking-times:remote": "wrangler d1 execute shaye-couture --remote --file=migrations/0006_booking_times.sql"
+  },
+  "dependencies": {
+    "jspdf": "^2.5.2",
+    "jspdf-autotable": "^3.8.4"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^4.0.0",

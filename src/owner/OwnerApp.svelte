@@ -10,6 +10,7 @@
   import OwnerCalendar from "./components/OwnerCalendar.svelte";
   import BookingsByDate from "./components/BookingsByDate.svelte";
   import AiAssistant from "./components/AiAssistant.svelte";
+  import TransactionsTab from "./components/TransactionsTab.svelte";
 
   const TABS = [
     { id: "bookings", label: "Bookings" },
@@ -17,6 +18,7 @@
     { id: "delivery", label: "Delivery today" },
     { id: "return", label: "Return today" },
     { id: "catalog", label: "Catalog" },
+    { id: "transactions", label: "Transactions" },
     { id: "ai", label: "AI Assistant" },
   ];
 
@@ -217,6 +219,8 @@
         />
       {:else if tab === "catalog"}
         <CatalogManager />
+      {:else if tab === "transactions"}
+        <TransactionsTab />
       {:else}
         <AiAssistant />
       {/if}

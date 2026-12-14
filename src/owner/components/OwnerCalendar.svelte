@@ -5,6 +5,8 @@
 
   let view = $state(startOfMonth(new Date()));
   let selected = $state(iso(todayStart()));
+  let viewStyle = $state("dots"); // "dots" | "inline"
+  let typeFilter = $state("all"); // "all" | "delivery" | "return"
 
   function startOfMonth(d) {
     const x = new Date(d);
@@ -45,19 +47,30 @@
       const d = new Date(y, m, day);
       const key = iso(d);
       const events = eventsByDay.get(key) || [];
+      // Inline style only ever shows booking/delivery entries (never returns),
+      // per the compact "Name — Dress" calendar layout.
+      const inlineEntries = events
+        .filter((e) => e.kind === "delivery")
+        .map((e) => `${e.booking.name} — ${e.booking.dress}`);
       cells.push({
         day,
         key,
         isToday: key === iso(today),
-        hasDelivery: events.some((e) => e.kind === "delivery"),
-        hasReturn: events.some((e) => e.kind === "return"),
-        hasFitting: events.some((e) => e.kind === "fitting"),
+        hasDelivery: typeFilter !== "return" && events.some((e) => e.kind === "delivery"),
+        hasReturn: typeFilter !== "delivery" && events.some((e) => e.kind === "return"),
+        hasFitting: typeFilter === "all" && events.some((e) => e.kind === "fitting"),
+        inlineEntries,
       });
     }
     return cells;
   });
 
-  let selectedEvents = $derived(eventsByDay.get(selected) || []);
+  let selectedEvents = $derived.by(() => {
+    const events = eventsByDay.get(selected) || [];
+    if (typeFilter === "delivery") return events.filter((e) => e.kind === "delivery");
+    if (typeFilter === "return") return events.filter((e) => e.kind === "return");
+    return events;
+  });
 
   function prevMonth() {
     view = new Date(view.getFullYear(), view.getMonth() - 1, 1);
@@ -80,37 +93,77 @@
     <button class="cal-nav" type="button" onclick={nextMonth} aria-label="Next month">›</button>
   </div>
 
-  <div class="cal-grid">
+  <div class="cal-controls">
+    <div class="style-toggle">
+      <button type="button" class:active={viewStyle === "dots"} onclick={() => (viewStyle = "dots")}>
+        Dots + details
+      </button>
+      <button type="button" class:active={viewStyle === "inline"} onclick={() => (viewStyle = "inline")}>
+        Names in calendar
+      </button>
+    </div>
+    <label class="filter-field">
+      <span>Show</span>
+      <select bind:value={typeFilter}>
+        <option value="all">All</option>
+        <option value="delivery">Bookings only</option>
+        <option value="return">Returns only</option>
+      </select>
+    </label>
+  </div>
+
+  <div class="cal-grid" class:inline-mode={viewStyle === "inline"}>
     {#each ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as name (name)}
       <div class="cal-weekday">{name}</div>
     {/each}
     {#each weeks as cell, i (i)}
       {#if cell}
-        <button
-          type="button"
-          class="cal-day"
-          class:today={cell.isToday}
-          class:selected={selected === cell.key}
-          onclick={() => select(cell)}
-        >
-          <span class="day-num">{cell.day}</span>
-          <span class="dots">
-            {#if cell.hasDelivery}<i class="dot delivery" title="Delivery"></i>{/if}
-            {#if cell.hasReturn}<i class="dot return" title="Return"></i>{/if}
-            {#if cell.hasFitting}<i class="dot fitting" title="Fitting"></i>{/if}
-          </span>
-        </button>
+        {#if viewStyle === "inline"}
+          <button
+            type="button"
+            class="cal-day inline"
+            class:today={cell.isToday}
+            class:selected={selected === cell.key}
+            onclick={() => select(cell)}
+          >
+            <span class="day-num">{cell.day}</span>
+            {#if cell.inlineEntries.length}
+              <span class="inline-list">
+                {#each cell.inlineEntries as line, j (j)}
+                  <span class="inline-entry">{line}</span>
+                {/each}
+              </span>
+            {/if}
+          </button>
+        {:else}
+          <button
+            type="button"
+            class="cal-day"
+            class:today={cell.isToday}
+            class:selected={selected === cell.key}
+            onclick={() => select(cell)}
+          >
+            <span class="day-num">{cell.day}</span>
+            <span class="dots">
+              {#if cell.hasDelivery}<i class="dot delivery" title="Delivery"></i>{/if}
+              {#if cell.hasReturn}<i class="dot return" title="Return"></i>{/if}
+              {#if cell.hasFitting}<i class="dot fitting" title="Fitting"></i>{/if}
+            </span>
+          </button>
+        {/if}
       {:else}
         <div class="cal-day empty"></div>
       {/if}
     {/each}
   </div>
 
-  <div class="legend">
-    <span><i class="dot delivery"></i> Delivery</span>
-    <span><i class="dot return"></i> Return</span>
-    <span><i class="dot fitting"></i> Fitting</span>
-  </div>
+  {#if viewStyle === "dots"}
+    <div class="legend">
+      {#if typeFilter !== "return"}<span><i class="dot delivery"></i> Delivery</span>{/if}
+      {#if typeFilter !== "delivery"}<span><i class="dot return"></i> Return</span>{/if}
+      {#if typeFilter === "all"}<span><i class="dot fitting"></i> Fitting</span>{/if}
+    </div>
+  {/if}
 
   <div class="day-detail">
     <h3>{new Date(`${selected}T00:00:00`).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" })}</h3>
@@ -155,11 +208,55 @@
     color: var(--ink);
     border-radius: 6px;
   }
+  .cal-controls {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+  }
+  .style-toggle {
+    display: flex;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  .style-toggle button {
+    border: 0;
+    background: #fff;
+    color: var(--muted);
+    padding: 8px 12px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .style-toggle button.active {
+    background: var(--ink);
+    color: #fff;
+  }
+  .filter-field {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .filter-field select {
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    padding: 7px 9px;
+    background: #fff;
+    color: var(--ink);
+    font-size: 12px;
+  }
   .cal-grid {
     display: grid;
     grid-template-columns: repeat(7, minmax(0, 1fr));
     gap: 5px;
     text-align: center;
+  }
+  .cal-grid.inline-mode {
+    text-align: left;
   }
   .cal-weekday {
     font-size: 10px;
@@ -193,6 +290,33 @@
     background: var(--ink);
     color: #fff;
     border-color: var(--ink);
+  }
+  .cal-day.inline {
+    align-items: stretch;
+    justify-content: flex-start;
+    text-align: left;
+    height: 100%;
+    min-height: 60px;
+  }
+  .cal-day.inline .day-num {
+    align-self: flex-start;
+  }
+  .inline-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: 100%;
+    margin-top: 2px;
+  }
+  .inline-entry {
+    font-size: 9px;
+    line-height: 1.35;
+    color: var(--ink);
+    white-space: normal;
+    word-break: break-word;
+  }
+  .cal-day.inline.selected .inline-entry {
+    color: #fff;
   }
   .dots {
     display: flex;
@@ -283,8 +407,24 @@
       min-height: 44px;
       font-size: 11px;
     }
+    .cal-day.inline {
+      min-height: 48px;
+    }
+    .inline-entry {
+      font-size: 8px;
+    }
     .cal-head strong {
       font-size: 15px;
+    }
+    .cal-controls {
+      flex-direction: column;
+      align-items: stretch;
+    }
+    .style-toggle {
+      width: 100%;
+    }
+    .style-toggle button {
+      flex: 1;
     }
   }
 </style>

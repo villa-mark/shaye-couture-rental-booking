@@ -23,10 +23,12 @@
   let shown = $derived.by(() => {
     const q = search.toLowerCase();
     return bookings.filter((x) => {
+      // This tab is for active requests only — declined and completed ones
+      // are done, so they're never shown here regardless of the filter.
+      if (x.status === "Declined" || x.status === "Completed") return false;
       if (filter === "rentals" && x.type === "Fitting") return false;
       if (filter === "fittings" && x.type !== "Fitting") return false;
-      if (filter === "pending" && (x.type === "Fitting" || ["Confirmed", "Completed", "Declined"].includes(x.status)))
-        return false;
+      if (filter === "pending" && (x.type === "Fitting" || x.status === "Confirmed")) return false;
       if (filter === "confirmed" && x.status !== "Confirmed") return false;
       return [x.name, x.phone, x.dress, x.address].join(" ").toLowerCase().includes(q);
     });

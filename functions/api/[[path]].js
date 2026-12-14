@@ -163,12 +163,13 @@ async function addDress(env, d) {
   const id = newId("dress");
   const now = new Date().toISOString();
   await env.DB.prepare(
-    `INSERT INTO dresses (id, name, category, style, size, status, price2, price3, image, image2, createdAt, updatedAt)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+    `INSERT INTO dresses (id, name, code, category, style, size, status, price2, price3, image, image2, createdAt, updatedAt)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   )
     .bind(
       id,
       d.name || "",
+      d.code || "",
       d.category || "",
       d.style || "Regular Collection",
       d.size || "",
@@ -190,11 +191,12 @@ async function updateDress(env, id, changes) {
   const merged = { ...existing, ...changes };
   const now = new Date().toISOString();
   await env.DB.prepare(
-    `UPDATE dresses SET name = ?, category = ?, style = ?, size = ?, status = ?, price2 = ?, price3 = ?,
+    `UPDATE dresses SET name = ?, code = ?, category = ?, style = ?, size = ?, status = ?, price2 = ?, price3 = ?,
        image = ?, image2 = ?, updatedAt = ? WHERE id = ?`,
   )
     .bind(
       merged.name || "",
+      merged.code || "",
       merged.category || "",
       merged.style || "Regular Collection",
       merged.size || "",
@@ -236,6 +238,8 @@ function rowToBooking(row) {
     address: row.address,
     dress: row.dress,
     pickupDate: row.pickupDate,
+    pickupTime: row.pickupTime,
+    returnTime: row.returnTime,
     duration: row.duration,
     eventDate: row.eventDate,
     returnDate: row.returnDate,
@@ -246,8 +250,15 @@ function rowToBooking(row) {
     fittingTime: row.fittingTime,
     fittingDresses: row.fittingDresses,
     notes: row.notes,
-    validIdUrl: row.validIdKey ? `/api/files/${encodeURIComponent(row.validIdKey)}` : null,
-    paymentProofUrl: row.paymentProofKey ? `/api/files/${encodeURIComponent(row.paymentProofKey)}` : null,
+    // validIdExternalUrl/paymentProofExternalUrl only exist on bookings
+    // migrated from the pre-Cloudflare system (Google Drive links); new
+    // bookings always use the R2-backed key instead.
+    validIdUrl: row.validIdKey
+      ? `/api/files/${encodeURIComponent(row.validIdKey)}`
+      : row.validIdExternalUrl || null,
+    paymentProofUrl: row.paymentProofKey
+      ? `/api/files/${encodeURIComponent(row.paymentProofKey)}`
+      : row.paymentProofExternalUrl || null,
     status: row.status,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -263,10 +274,10 @@ async function createBooking(env, body) {
 
   await env.DB.prepare(
     `INSERT INTO bookings
-      (id, type, name, phone, address, dress, pickupDate, duration, eventDate, returnDate,
-       fulfillment, deliveryTime, fittingRequested, fittingDate, fittingTime, fittingDresses,
+      (id, type, name, phone, address, dress, pickupDate, pickupTime, duration, eventDate, returnDate,
+       returnTime, fulfillment, deliveryTime, fittingRequested, fittingDate, fittingTime, fittingDresses,
        notes, validIdKey, paymentProofKey, status, createdAt, updatedAt)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   )
     .bind(
       id,
@@ -276,9 +287,11 @@ async function createBooking(env, body) {
       body.address || "",
       body.dress || "",
       body.pickupDate || "",
+      body.pickupTime || "",
       body.duration || null,
       body.eventDate || "",
       body.returnDate || "",
+      body.returnTime || "",
       body.fulfillment || "",
       body.deliveryTime || "",
       body.fittingRequested ? 1 : 0,
@@ -295,6 +308,53 @@ async function createBooking(env, body) {
     .run();
 
   return { id };
+}
+
+const MIN_TURNAROUND_HOURS = 5;
+
+function timeToMinutes(t) {
+  const m = /^(\d{1,2}):(\d{2})/.exec(String(t || ""));
+  if (!m) return null;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+function hoursBetween(earlierTime, laterTime) {
+  const a = timeToMinutes(earlierTime);
+  const b = timeToMinutes(laterTime);
+  if (a === null || b === null) return null;
+  return (b - a) / 60;
+}
+
+// Finds a confirmed rental of the same dress whose date range genuinely
+// overlaps the requested [pickupDate, returnDate]. A request that only
+// touches an existing booking at a single boundary day (new pickup ==
+// existing return, or new return == existing pickup) is allowed through if
+// both sides recorded a time and the gap is >= MIN_TURNAROUND_HOURS —
+// same-day dress turnover. Returns the conflicting row, or null if clear.
+async function findDressConflict(env, dress, pickupDate, returnDate, pickupTime, returnTime) {
+  if (!dress || !pickupDate || !returnDate) return null;
+  const { results } = await env.DB.prepare(
+    `SELECT id, pickupDate, returnDate, pickupTime, returnTime FROM bookings
+     WHERE dress = ? AND status = 'Confirmed' AND type != 'Fitting'
+       AND pickupDate <= ? AND returnDate >= ?`,
+  )
+    .bind(dress, returnDate, pickupDate)
+    .all();
+
+  for (const row of results) {
+    if (row.returnDate === pickupDate && row.pickupDate !== returnDate) {
+      const gap = hoursBetween(row.returnTime, pickupTime);
+      if (gap !== null && gap >= MIN_TURNAROUND_HOURS) continue;
+      return row;
+    }
+    if (row.pickupDate === returnDate && row.returnDate !== pickupDate) {
+      const gap = hoursBetween(returnTime, row.pickupTime);
+      if (gap !== null && gap >= MIN_TURNAROUND_HOURS) continue;
+      return row;
+    }
+    return row;
+  }
+  return null;
 }
 
 async function listBookings(env) {
@@ -331,7 +391,7 @@ async function availability(env) {
   // Public endpoint: only expose what the booking calendar needs to block
   // dates, never customer PII (name/phone/address/uploads).
   const { results } = await env.DB.prepare(
-    `SELECT type, status, dress, pickupDate, returnDate FROM bookings
+    `SELECT type, status, dress, pickupDate, returnDate, returnTime FROM bookings
      WHERE status = 'Confirmed' AND type != 'Fitting'`,
   ).all();
   return { bookings: results };
@@ -493,6 +553,32 @@ Do not add headings, numbering, or extra commentary.`,
   return { recommendations };
 }
 
+// ---- Historical transactions (D1) ------------------------------------------
+
+async function listTransactions(env, { status, from, to }) {
+  const clauses = [];
+  const binds = [];
+  if (status && status !== "all") {
+    clauses.push("status = ?");
+    binds.push(status);
+  }
+  if (from) {
+    clauses.push("startDate >= ?");
+    binds.push(from);
+  }
+  if (to) {
+    clauses.push("startDate <= ?");
+    binds.push(to);
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM transactions ${where} ORDER BY startDate DESC, id DESC`,
+  )
+    .bind(...binds)
+    .all();
+  return { transactions: results };
+}
+
 async function adminBusinessAssistant(env, question) {
   const [topDresses, byStatus, byType, recent] = await Promise.all([
     env.DB.prepare(
@@ -522,12 +608,38 @@ async function adminBusinessAssistant(env, question) {
     mostRecentBookings: recent.results,
   };
 
+  // Historical (pre-Cloudflare) transaction ledger, if imported. Tolerate the
+  // table not existing yet so this never breaks the assistant.
+  try {
+    const [topHistorical, revenue, span] = await Promise.all([
+      env.DB.prepare(
+        `SELECT dressName, COUNT(*) as count FROM transactions WHERE dressName != '' GROUP BY dressName ORDER BY count DESC LIMIT 10`,
+      ).all(),
+      env.DB.prepare(
+        `SELECT SUM(CAST(grandTotal AS REAL)) as totalRevenue, COUNT(*) as completedCount
+         FROM transactions WHERE status = 'Completed' AND grandTotal != ''`,
+      ).first(),
+      env.DB.prepare(
+        `SELECT COUNT(*) as count, MIN(startDate) as earliest, MAX(startDate) as latest FROM transactions`,
+      ).first(),
+    ]);
+    dataSummary.historicalTransactions = {
+      totalRecords: span?.count ?? 0,
+      dateRange: { earliest: span?.earliest || null, latest: span?.latest || null },
+      mostBookedDressesAllTime: topHistorical.results,
+      completedRevenue: revenue?.totalRevenue ?? 0,
+      completedCount: revenue?.completedCount ?? 0,
+    };
+  } catch {
+    // transactions table not imported yet — fine, just omit it.
+  }
+
   const messages = [
     {
       role: "system",
-      content: `You are a business analytics assistant for Shaye Couture, a dress rental shop. Answer the owner's question using ONLY the aggregated data (JSON) provided below. Be concise and reference actual numbers from the data. If the data doesn't contain what's needed to answer, say so plainly instead of guessing.
+      content: `You are a business analytics assistant for Shaye Couture, a dress rental shop. Answer the owner's question using ONLY the aggregated data (JSON) provided below. "bookings*" fields are from the current Cloudflare system; "historicalTransactions" (if present) is the pre-Cloudflare rental ledger — treat both as real data about the same business. Be concise and reference actual numbers from the data. If the data doesn't contain what's needed to answer, say so plainly instead of guessing.
 
-AGGREGATED BOOKING DATA (JSON):
+AGGREGATED DATA (JSON):
 ${JSON.stringify(dataSummary)}`,
     },
     { role: "user", content: question },
@@ -603,6 +715,21 @@ export async function onRequest(context) {
       }
     }
     try {
+      if (body.type !== "Fitting" && body.dress && body.pickupDate && body.returnDate) {
+        const conflict = await findDressConflict(
+          env,
+          body.dress,
+          body.pickupDate,
+          body.returnDate,
+          body.pickupTime,
+          body.returnTime,
+        );
+        if (conflict) {
+          return json(409, {
+            error: `${body.dress} is not available for the selected dates. If it's being returned on your pickup date, please choose a pickup time at least ${MIN_TURNAROUND_HOURS} hours after the return time, or pick a different date.`,
+          });
+        }
+      }
       const result = await createBooking(env, body);
       return json(200, {
         ok: true,
@@ -672,6 +799,16 @@ export async function onRequest(context) {
       if (!question) return json(400, { error: "Please enter a question." });
       if (question.length > 1000) return json(400, { error: "Question is too long." });
       return json(200, await adminBusinessAssistant(env, question));
+    }
+    if (path.endsWith("/transactions") && method === "GET") {
+      return json(
+        200,
+        await listTransactions(env, {
+          status: url.searchParams.get("status") || "",
+          from: url.searchParams.get("from") || "",
+          to: url.searchParams.get("to") || "",
+        }),
+      );
     }
     if (path.endsWith("/catalog/dresses") && method === "POST") {
       const body = await readBody(request);

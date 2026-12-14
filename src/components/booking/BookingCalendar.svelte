@@ -2,7 +2,14 @@
   import { iso, parseIso, todayStart, plusDays, formatLong } from "../../lib/date.js";
   import { api } from "../../lib/api.js";
 
-  let { value = $bindable(""), duration = 2, dressName = "" } = $props();
+  const MIN_TURNAROUND_HOURS = 5;
+
+  let {
+    value = $bindable(""),
+    duration = 2,
+    dressName = "",
+    returnConflict = $bindable(null),
+  } = $props();
 
   let view = $state(startOfMonth(new Date()));
   let confirmedBookings = $state([]);
@@ -21,20 +28,42 @@
       .catch(() => {});
   });
 
-  function unavailable(date) {
+  // Classifies a day for the given dress: "free" (pick any time), "limited"
+  // (the dress returns that exact day — still selectable, but the pickup
+  // time must be >= MIN_TURNAROUND_HOURS after the recorded return time),
+  // or "busy" (genuinely overlaps an existing confirmed rental, or touches a
+  // boundary day with no recorded return time to verify a safe gap).
+  function dayStatus(date) {
     const key = iso(date);
     const end = plusDays(date, duration - 1);
     const endKey = iso(end);
-    return confirmedBookings.some(
-      (x) =>
-        x.type !== "Fitting" &&
-        x.status === "Confirmed" &&
-        x.dress === dressName &&
-        x.pickupDate &&
-        x.returnDate &&
-        key <= x.returnDate &&
-        endKey >= x.pickupDate,
-    );
+    for (const x of confirmedBookings) {
+      if (
+        x.type === "Fitting" ||
+        x.status !== "Confirmed" ||
+        x.dress !== dressName ||
+        !x.pickupDate ||
+        !x.returnDate ||
+        !(key <= x.returnDate && endKey >= x.pickupDate)
+      ) {
+        continue;
+      }
+      const touchesAtReturn = key === x.returnDate; // new pickup day == existing return day
+      const touchesAtPickup = endKey === x.pickupDate; // new return day == existing pickup day
+      if (touchesAtReturn && !touchesAtPickup) {
+        // Pure boundary touch: the only shared day is x's return day, which
+        // is this new booking's pickup day. Verifiable with a time gap.
+        return { status: x.returnTime ? "limited" : "busy", conflict: x };
+      }
+      if (touchesAtPickup && !touchesAtReturn) {
+        // Mirror: the only shared day is x's pickup day, which is this new
+        // booking's return day. The actual gap needs this new booking's
+        // return time too, checked again at submit time in the form.
+        return { status: x.pickupTime ? "limited" : "busy", conflict: x };
+      }
+      return { status: "busy", conflict: null };
+    }
+    return { status: "free", conflict: null };
   }
 
   let today = todayStart();
@@ -49,11 +78,14 @@
     for (let i = 0; i < startDow; i++) cells.push(null);
     for (let day = 1; day <= daysInMonth; day++) {
       const d = new Date(y, m, day);
+      const { status, conflict } = dayStatus(d);
       cells.push({
         day,
         key: iso(d),
         past: d < today,
-        busy: unavailable(d),
+        busy: status === "busy",
+        limited: status === "limited",
+        conflict,
       });
     }
     return cells;
@@ -62,6 +94,7 @@
   function select(cell) {
     if (!cell || cell.past || cell.busy) return;
     value = cell.key;
+    returnConflict = cell.limited ? cell.conflict : null;
   }
 
   function prevMonth() {
@@ -101,8 +134,10 @@
           type="button"
           class="sc-cal-day"
           class:selected={value === cell.key}
+          class:limited={cell.limited}
           disabled={cell.past || cell.busy}
-          aria-label={cell.key + (cell.busy ? ", unavailable" : "")}
+          title={cell.limited ? "Dress is being returned this day — limited pickup time applies" : undefined}
+          aria-label={cell.key + (cell.busy ? ", unavailable" : cell.limited ? ", limited availability" : "")}
           onclick={() => select(cell)}
         >
           {cell.day}
@@ -114,12 +149,21 @@
   </div>
   <div class="sc-cal-legend">
     <span><i class="sc-cal-dot open"></i>Available to request</span>
+    <span><i class="sc-cal-dot limited"></i>Dress returns this day</span>
     <span><i class="sc-cal-dot"></i>Unavailable</span>
   </div>
   <div class="sc-cal-note">
     Grey dates cannot be selected. Dates shown as unavailable in this preview are examples; confirmed
     rentals are blocked for the selected dress.
   </div>
+  {#if returnConflict}
+    <div class="sc-cal-warning">
+      This dress is scheduled to be returned on your selected date{returnConflict.returnTime
+        ? ` at ${returnConflict.returnTime}`
+        : ""}. You can still book it, but your pickup time must be at least {MIN_TURNAROUND_HOURS} hours
+      after the return time so we have time to prepare the dress.
+    </div>
+  {/if}
 </div>
 <div class="sc-date-summary">
   {value ? `Selected pickup date: ${formatLong(value)}` : "Choose your pickup date below."}
@@ -178,6 +222,10 @@
     color: #fff;
     border-color: #29251f;
   }
+  .sc-cal-day.limited:not(.selected) {
+    background: #fbf2d9;
+    border-color: #d9b969;
+  }
   .sc-cal-day:disabled {
     background: #eeeae4;
     color: #b8b1a7;
@@ -208,6 +256,20 @@
   .sc-cal-dot.open {
     background: #fff;
     border-color: #cfc7bc;
+  }
+  .sc-cal-dot.limited {
+    background: #f3e3b8;
+    border-color: #d9b969;
+  }
+  .sc-cal-warning {
+    background: #fff8ed;
+    border: 1px solid #efdfc5;
+    color: #795d35;
+    padding: 10px 12px;
+    border-radius: 6px;
+    font-size: 11px;
+    line-height: 1.6;
+    margin-top: 10px;
   }
   .sc-cal-note {
     font-size: 11px;

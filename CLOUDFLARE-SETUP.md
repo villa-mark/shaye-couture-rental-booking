@@ -14,7 +14,54 @@ storage are both gone — this is now a self-contained Cloudflare stack.
   (one row per dress), `dress_styles`, and `dress_colors` (one row per
   style/color) — instead of a single JSON blob (first a Vercel Blob file,
   later one JSON row in `kv_store`). Each add/edit/delete in the Catalog tab
-  is a real per-row insert/update/delete, not a whole-catalog rewrite.
+  is a real per-row insert/update/delete, not a whole-catalog rewrite. Each
+  dress also has a `code` (SKU) field, editable in the Catalog tab.
+- **Existing inventory import**: `migrations/0003_dress_code_and_csv_import.sql`
+  one-time-imports "Shaye Couture - Dress Inventory.csv" (name/code/size/
+  status only — category, style, price, and photos are blank until you fill
+  them in via the Catalog tab). Matched by name; anything already in the
+  catalog is left untouched. Run once with `npm run db:import-inventory:remote`
+  — **not** part of `db:migrate:remote`, since it's not safe to re-run.
+- **Historical data import**: `migrations/0004_import_existing_data.sql`
+  one-time-imports the `shay_existing_data/` spreadsheets:
+  - `Pricing.csv` → fills in `price2`/`price3` on existing dresses (matched by
+    name).
+  - `Bookings.csv` → the one real legacy booking request (an obvious test row
+    was excluded). Its original Google Drive ID/payment-proof links are kept
+    in new `validIdExternalUrl`/`paymentProofExternalUrl` columns on
+    `bookings`, used as a fallback in the API whenever a booking has no
+    R2-backed file (new bookings always have one, so this only ever applies
+    to this migrated legacy row).
+  - `Transactions.csv` → 250 historical rental records into a new read-only
+    `transactions` table, which the AI Business Assistant also queries (most-
+    booked dresses, completed revenue, date range) alongside live bookings.
+  - `Payments.csv` (no real amounts, skipped) and the three calendar/dashboard
+    exports (`Annual.csv`, `BOOKINGS CAL.csv`, `Per Dress Calendar.csv` — all
+    visual-only) were not imported.
+  Run once with `npm run db:import-history:remote` — **not** part of
+  `db:migrate:remote`, since it's not safe to re-run.
+- **Form responses import**: `migrations/0005_import_form_responses.sql`
+  one-time-imports `"DRESS RENTAL BOOKINGS - Form Responses 1.csv"` (the raw
+  Google Form submissions). Matched against `transactions` by (customer name,
+  pickup date): a match enriches that transaction row with the phone number
+  and Google Drive valid-ID/payment-proof links (new `phone`,
+  `validIdExternalUrl`, `paymentProofExternalUrl` columns on `transactions`);
+  no match inserts a new row into `bookings` instead (148 of 252 rows).
+  ~31 rows had a mangled year in a date field (e.g. "0026" instead of "2026")
+  — corrected using that row's submission timestamp year, since the month/day
+  were intact. Run once with `npm run db:import-form-responses:remote` —
+  **not** part of `db:migrate:remote`, since it's not safe to re-run.
+- **Real pickup/return times + same-day dress turnover**:
+  `migrations/0006_booking_times.sql` adds `pickupTime`/`returnTime` columns
+  to `bookings`. The booking form now requires a pickup time, and the public
+  availability calendar + the booking-creation endpoint both do real
+  date-range conflict checking per dress (previously only a client-side
+  visual hint with no server-side enforcement at all). A dress's return day
+  is no longer automatically blocked for the next renter — same-day pickup
+  is allowed as long as it's at least 5 hours after the recorded return time;
+  otherwise it's rejected (`409`) same as a genuine date overlap. Run once
+  with `npm run db:add-booking-times:remote` — **not** part of
+  `db:migrate:remote`, since it's not safe to re-run.
 - **File uploads**: the valid-ID and payment-proof images submitted with a
   booking are decoded and stored in an R2 bucket (`UPLOADS`), not forwarded
   as base64 to an external script. They're served back to the owner
@@ -114,9 +161,12 @@ pick a current text-generation model, and update `AI_MODEL` in
 
 Same contract as before:
 
-- `GET /api/availability` — public; confirmed-rental date ranges only (no
-  customer PII).
-- `POST /api/bookings` — public; creates a booking request.
+- `GET /api/availability` — public; confirmed-rental date ranges + return
+  time per dress (no customer PII).
+- `POST /api/bookings` — public; creates a booking request. Rejects (`409`)
+  if the chosen dress/dates genuinely conflict with an existing confirmed
+  rental, unless the new pickup lands on that rental's exact return day with
+  a pickup time >= 5 hours after the recorded return time.
 - `GET /api/bookings` — owner session required; lists all bookings.
 - `PATCH /api/bookings` — owner session required; updates a booking's status.
 - `DELETE /api/bookings` — owner session required; permanently deletes a
@@ -147,11 +197,16 @@ Same contract as before:
 - `POST /api/admin-business-ai` — owner session required; answers questions
   from aggregated booking stats (most-booked dresses, status breakdown,
   this-month vs last-month counts) — never raw customer data.
+- `GET /api/transactions` — owner session required; lists historical
+  transactions, filterable by `?status=` (exact match, omit/`all` = no
+  filter) and `?from=`/`?to=` (bounds on `startDate`, `YYYY-MM-DD`).
 
 ## Testing after deploy
 
 Test the `*.pages.dev` preview URL before pointing any custom domain at it:
-homepage, booking modal + calendar, owner login at `/owner/`, and all five
-owner tabs — Bookings (listing, status update, delete), Calendar (month view
-with delivery/return/fitting dots per day), Delivery today, Return today, and
-Catalog (add/edit/delete a dress, add a color/category).
+homepage, booking modal + calendar, owner login at `/owner/`, and all owner
+tabs — Bookings (only active requests show; Declined/Completed are hidden
+there, status update, delete), Calendar (month view with delivery/return/
+fitting dots per day), Delivery today, Return today, Catalog (add/edit/delete
+a dress, add a color/category), Transactions (filter by status/date range,
+Generate, then Generate PDF), and AI Assistant.

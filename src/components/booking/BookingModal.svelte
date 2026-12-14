@@ -6,6 +6,7 @@
   import BookingCalendar from "./BookingCalendar.svelte";
 
   const BOOKING_SUBMISSIONS_ENABLED = true;
+  const MIN_TURNAROUND_HOURS = 5;
 
   let name = $state("");
   let phone = $state("");
@@ -14,6 +15,9 @@
 
   let selectedDressId = $state("");
   let eventDate = $state("");
+  let pickupTime = $state("");
+  let returnTime = $state("");
+  let returnConflict = $state(null);
   let duration = $state(2);
   let fulfillment = $state("Pickup");
   let address = $state("");
@@ -53,6 +57,9 @@
     fitTime = "";
     fitDresses = "";
     eventDate = "";
+    pickupTime = "";
+    returnTime = "";
+    returnConflict = null;
     if (validIdInput) validIdInput.value = "";
     if (proofInput) proofInput.value = "";
 
@@ -68,6 +75,21 @@
   function handlePhoneInput(event) {
     phone = event.target.value.replace(/\D/g, "").slice(0, 11);
   }
+
+  function addHoursToTime(time, hours) {
+    const m = /^(\d{1,2}):(\d{2})/.exec(time || "");
+    if (!m) return null;
+    const total = Number(m[1]) * 60 + Number(m[2]) + hours * 60;
+    if (total >= 24 * 60) return null; // would roll past midnight
+    const hh = String(Math.floor(total / 60)).padStart(2, "0");
+    const mm = String(total % 60).padStart(2, "0");
+    return `${hh}:${mm}`;
+  }
+
+  let minPickupTime = $derived(
+    returnConflict?.returnTime ? addHoursToTime(returnConflict.returnTime, MIN_TURNAROUND_HOURS) : null,
+  );
+  let returnDateLabel = $derived(eventDate ? isoPlusDays(eventDate, duration - 1) : "");
 
   async function handleSubmit(event) {
     event.preventDefault();
@@ -96,6 +118,28 @@
       alert("Please choose an available rental start date. Grey dates are unavailable.");
       return;
     }
+    if (flow === "rental" && !pickupTime) {
+      alert("Please choose a pickup time.");
+      return;
+    }
+    if (flow === "rental" && !returnTime) {
+      alert("Please choose a return time.");
+      return;
+    }
+    if (flow === "rental" && returnConflict) {
+      if (!minPickupTime) {
+        alert(
+          "This dress is returned too late in the day on your selected date for a same-day rebooking. Please choose a different date.",
+        );
+        return;
+      }
+      if (pickupTime < minPickupTime) {
+        alert(
+          `This dress is being returned on your selected date. Please choose a pickup time of ${minPickupTime} or later (at least ${MIN_TURNAROUND_HOURS} hours after the return).`,
+        );
+        return;
+      }
+    }
 
     submitting = true;
     try {
@@ -114,6 +158,8 @@
               : "Customer pickup",
         dress: flow === "fitting" ? fitDresses.trim() || "To be confirmed" : dressLabel,
         pickupDate,
+        pickupTime: flow === "fitting" ? "" : pickupTime,
+        returnTime: flow === "fitting" ? "" : returnTime,
         duration,
         eventDate: flow === "fitting" ? "" : duration === 3 ? isoPlusDays(pickupDate, 1) : pickupDate,
         returnDate: flow === "fitting" ? "" : isoPlusDays(pickupDate, duration - 1),
@@ -210,7 +256,12 @@
           </div>
 
           <label class="sc-field-label" for="scPickup">Choose your rental start / pickup date</label>
-          <BookingCalendar bind:value={eventDate} {duration} dressName={selectedDress?.name || ""} />
+          <BookingCalendar
+            bind:value={eventDate}
+            bind:returnConflict
+            {duration}
+            dressName={selectedDress?.name || ""}
+          />
 
           <div class="sc-two">
             <div class="sc-field">
@@ -226,6 +277,33 @@
                 <option value="Pickup">Pickup</option>
                 <option value="Delivery">Delivery</option>
               </select>
+            </div>
+          </div>
+
+          <div class="sc-two">
+            <div class="sc-field">
+              <label for="scPickupTime">Pickup time</label>
+              <input
+                type="time"
+                id="scPickupTime"
+                bind:value={pickupTime}
+                min={returnConflict ? minPickupTime || undefined : undefined}
+                required
+              />
+              {#if returnConflict}
+                <small class="sc-muted">
+                  {minPickupTime
+                    ? `Must be ${minPickupTime} or later (dress returns that day).`
+                    : "This dress returns too late that day for same-day pickup. Pick another date."}
+                </small>
+              {/if}
+            </div>
+            <div class="sc-field">
+              <label for="scReturnTime">Return time</label>
+              <input type="time" id="scReturnTime" bind:value={returnTime} required />
+              <small class="sc-muted">
+                What time will you return the dress on {returnDateLabel || "your return date"}?
+              </small>
             </div>
           </div>
 

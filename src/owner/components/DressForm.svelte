@@ -14,6 +14,7 @@
   }
 
   let name = $state("");
+  let code = $state("");
   let category = $state("");
   let style = $state("Regular Collection");
   let sizes = $state([]);
@@ -28,6 +29,7 @@
   $effect(() => {
     if (editing) {
       name = editing.name || "";
+      code = editing.code || "";
       category = editing.category || catalog.colors[0];
       style = editing.style || "Regular Collection";
       sizes = parseSizes(editing.size);
@@ -38,6 +40,7 @@
       image2 = editing.image2 || "";
     } else {
       name = "";
+      code = "";
       category = catalog.colors[0];
       style = "Regular Collection";
       sizes = [];
@@ -71,6 +74,7 @@
     saving = true;
     await onSave({
       name: name.trim(),
+      code: code.trim(),
       category,
       style,
       size: sizes.join(", "),
@@ -98,6 +102,10 @@
       <label class="field">
         <span>Name</span>
         <input bind:value={name} required placeholder="Dress name" />
+      </label>
+      <label class="field">
+        <span>SKU / code</span>
+        <input bind:value={code} placeholder="e.g. SC001" />
       </label>
       <label class="field">
         <span>Color / category</span>
