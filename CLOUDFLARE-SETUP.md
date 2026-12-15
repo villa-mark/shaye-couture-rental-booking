@@ -59,9 +59,18 @@ storage are both gone — this is now a self-contained Cloudflare stack.
   visual hint with no server-side enforcement at all). A dress's return day
   is no longer automatically blocked for the next renter — same-day pickup
   is allowed as long as it's at least 5 hours after the recorded return time;
-  otherwise it's rejected (`409`) same as a genuine date overlap. Run once
+  otherwise it's rejected (`409`) same as a genuine date overlap. Any request
+  that hasn't been declined (not just ones already marked Confirmed) blocks
+  its dates — otherwise two customers could both book the same dress/date
+  while the first request still sits at "Pending owner review". Run once
   with `npm run db:add-booking-times:remote` — **not** part of
-  `db:migrate:remote`, since it's not safe to re-run.
+  `db:migrate:remote`, since it's not safe to re-run. Bookings that predate
+  this feature (imported from the old spreadsheets, or a handful of early
+  live bookings) have no recorded pickup/return time, so the conflict check
+  can't verify a safe gap and blocks their return day entirely. The owner can
+  fill in the real times for any booking from the Bookings tab ("Pickup
+  time"/"Return time" dropdowns + "Save times") to open up same-day
+  rebooking for it.
 - **File uploads**: the valid-ID and payment-proof images submitted with a
   booking are decoded and stored in an R2 bucket (`UPLOADS`), not forwarded
   as base64 to an external script. They're served back to the owner
@@ -168,7 +177,10 @@ Same contract as before:
   rental, unless the new pickup lands on that rental's exact return day with
   a pickup time >= 5 hours after the recorded return time.
 - `GET /api/bookings` — owner session required; lists all bookings.
-- `PATCH /api/bookings` — owner session required; updates a booking's status.
+- `PATCH /api/bookings` — owner session required; updates a booking's status
+  (`{ id, status }`), or its pickup/return time (`{ id, pickupTime,
+  returnTime }`) — used to backfill times on bookings that predate this
+  feature.
 - `DELETE /api/bookings` — owner session required; permanently deletes a
   booking and any valid-ID/payment-proof files it had in R2.
 - `POST /api/owner-login`, `POST /api/owner-logout`

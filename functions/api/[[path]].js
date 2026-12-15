@@ -333,9 +333,13 @@ function hoursBetween(earlierTime, laterTime) {
 // same-day dress turnover. Returns the conflicting row, or null if clear.
 async function findDressConflict(env, dress, pickupDate, returnDate, pickupTime, returnTime) {
   if (!dress || !pickupDate || !returnDate) return null;
+  // Any request that hasn't been declined occupies the dress for its dates —
+  // not just ones the owner has already confirmed. Otherwise two customers
+  // could both book the same dress/date while the first request is still
+  // "Pending owner review".
   const { results } = await env.DB.prepare(
     `SELECT id, pickupDate, returnDate, pickupTime, returnTime FROM bookings
-     WHERE dress = ? AND status = 'Confirmed' AND type != 'Fitting'
+     WHERE dress = ? AND status != 'Declined' AND type != 'Fitting'
        AND pickupDate <= ? AND returnDate >= ?`,
   )
     .bind(dress, returnDate, pickupDate)
@@ -371,6 +375,32 @@ async function updateBookingStatus(env, id, status) {
   return { ok: true };
 }
 
+const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+// Many bookings imported from the pre-existing spreadsheets (and some early
+// live bookings made before pickup/return time fields existed) have no
+// pickupTime/returnTime on file. Without a recorded return time, the
+// same-day-turnover conflict check can't verify a safe gap and has to treat
+// the whole day as busy. This lets the owner fill in the real times from the
+// dashboard so same-day rebooking opens up correctly for those bookings.
+async function updateBookingTimes(env, id, pickupTime, returnTime) {
+  if (pickupTime !== undefined && pickupTime !== "" && !TIME_RE.test(pickupTime)) {
+    throw new Error("Pickup time must be in HH:MM format.");
+  }
+  if (returnTime !== undefined && returnTime !== "" && !TIME_RE.test(returnTime)) {
+    throw new Error("Return time must be in HH:MM format.");
+  }
+  const existing = await env.DB.prepare("SELECT pickupTime, returnTime FROM bookings WHERE id = ?").bind(id).first();
+  if (!existing) throw new Error("Booking not found.");
+  const nextPickupTime = pickupTime !== undefined ? pickupTime || null : existing.pickupTime;
+  const nextReturnTime = returnTime !== undefined ? returnTime || null : existing.returnTime;
+  const now = new Date().toISOString();
+  await env.DB.prepare("UPDATE bookings SET pickupTime = ?, returnTime = ?, updatedAt = ? WHERE id = ?")
+    .bind(nextPickupTime, nextReturnTime, now, id)
+    .run();
+  return { ok: true };
+}
+
 async function deleteBooking(env, id) {
   const row = await env.DB.prepare("SELECT validIdKey, paymentProofKey FROM bookings WHERE id = ?")
     .bind(id)
@@ -389,10 +419,11 @@ async function deleteBooking(env, id) {
 
 async function availability(env) {
   // Public endpoint: only expose what the booking calendar needs to block
-  // dates, never customer PII (name/phone/address/uploads).
+  // dates, never customer PII (name/phone/address/uploads). Any request that
+  // hasn't been declined blocks the date, not just ones already confirmed.
   const { results } = await env.DB.prepare(
     `SELECT type, status, dress, pickupDate, returnDate, returnTime FROM bookings
-     WHERE status = 'Confirmed' AND type != 'Fitting'`,
+     WHERE status != 'Declined' AND type != 'Fitting'`,
   ).all();
   return { bookings: results };
 }
@@ -785,7 +816,11 @@ export async function onRequest(context) {
     if (path.endsWith("/bookings") && method === "GET") return json(200, await listBookings(env));
     if (path.endsWith("/bookings") && method === "PATCH") {
       const body = await readBody(request);
-      if (!body.id || !body.status) return json(400, { error: "Booking ID and status are required." });
+      if (!body.id) return json(400, { error: "Booking ID is required." });
+      if (body.pickupTime !== undefined || body.returnTime !== undefined) {
+        return json(200, await updateBookingTimes(env, body.id, body.pickupTime, body.returnTime));
+      }
+      if (!body.status) return json(400, { error: "Booking ID and status are required." });
       return json(200, await updateBookingStatus(env, body.id, body.status));
     }
     if (path.endsWith("/bookings") && method === "DELETE") {

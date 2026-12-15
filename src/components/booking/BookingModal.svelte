@@ -17,7 +17,7 @@
   let eventDate = $state("");
   let pickupTime = $state("");
   let returnTime = $state("");
-  let returnConflict = $state(null);
+  let availabilityBookings = $state([]);
   let duration = $state(2);
   let fulfillment = $state("Pickup");
   let address = $state("");
@@ -59,13 +59,49 @@
     eventDate = "";
     pickupTime = "";
     returnTime = "";
-    returnConflict = null;
     if (validIdInput) validIdInput.value = "";
     if (proofInput) proofInput.value = "";
 
     if (bookingUi.flow === "rental") {
       selectedDressId = bookingUi.selectedDressId || catalog.dresses[0]?.id || "";
     }
+  });
+
+  // Independent source of truth for the time-gap check — fetched directly
+  // here rather than relying on a value passed up from BookingCalendar, so
+  // the pickup-time restriction can never be stale or out of sync with what
+  // the calendar itself is showing.
+  $effect(() => {
+    if (!bookingUi.modalOpen) return;
+    api("/api/availability")
+      .then((d) => {
+        availabilityBookings = d.bookings || [];
+      })
+      .catch(() => {});
+  });
+
+  // There can be more than one non-declined booking of the same dress
+  // returning on the selected day (e.g. overlapping test/legacy data), so
+  // pick the strictest one — the one with the latest return time governs
+  // the real cutoff, same as the backend's findDressConflict, which checks
+  // every conflicting row rather than just the first match. A conflict with
+  // no recorded return time at all is treated as the strictest possible
+  // (fully blocks that day), since no safe gap can be verified for it.
+  let returnConflict = $derived.by(() => {
+    if (isFitting || !eventDate || !selectedDress) return null;
+    const conflicts = availabilityBookings.filter(
+      (x) =>
+        x.type !== "Fitting" &&
+        x.status !== "Declined" &&
+        x.dress === selectedDress.name &&
+        x.returnDate === eventDate,
+    );
+    return conflicts.reduce((strictest, x) => {
+      if (!strictest) return x;
+      if (!strictest.returnTime) return strictest;
+      if (!x.returnTime) return x;
+      return x.returnTime > strictest.returnTime ? x : strictest;
+    }, null);
   });
 
   function close() {
@@ -90,6 +126,37 @@
     returnConflict?.returnTime ? addHoursToTime(returnConflict.returnTime, MIN_TURNAROUND_HOURS) : null,
   );
   let returnDateLabel = $derived(eventDate ? isoPlusDays(eventDate, duration - 1) : "");
+
+  function formatTimeLabel(value) {
+    const [h, m] = value.split(":").map(Number);
+    const period = h < 12 ? "AM" : "PM";
+    const displayHour = h % 12 === 0 ? 12 : h % 12;
+    return `${displayHour}:${String(m).padStart(2, "0")} ${period}`;
+  }
+
+  const ALL_TIME_SLOTS = Array.from({ length: 48 }, (_, i) => {
+    const h = Math.floor(i / 2);
+    const m = i % 2 === 0 ? "00" : "30";
+    const value = `${String(h).padStart(2, "0")}:${m}`;
+    return { value, label: formatTimeLabel(value) };
+  });
+
+  // Every slot is always shown (so the customer can see what's blocked and
+  // why), but any time that doesn't satisfy the 5-hour turnaround is marked
+  // disabled on the <option> itself — a real, reliably-enforced browser
+  // constraint, unlike <input type="time" min>. The customer is stopped the
+  // moment they try to pick an invalid time, not after clicking submit.
+  function isPickupTimeDisabled(value) {
+    if (!returnConflict) return false;
+    if (!minPickupTime) return true; // no valid same-day slot exists at all
+    return value < minPickupTime;
+  }
+
+  $effect(() => {
+    if (pickupTime && isPickupTimeDisabled(pickupTime)) {
+      pickupTime = "";
+    }
+  });
 
   async function handleSubmit(event) {
     event.preventDefault();
@@ -256,12 +323,7 @@
           </div>
 
           <label class="sc-field-label" for="scPickup">Choose your rental start / pickup date</label>
-          <BookingCalendar
-            bind:value={eventDate}
-            bind:returnConflict
-            {duration}
-            dressName={selectedDress?.name || ""}
-          />
+          <BookingCalendar bind:value={eventDate} {duration} dressName={selectedDress?.name || ""} />
 
           <div class="sc-two">
             <div class="sc-field">
@@ -283,24 +345,30 @@
           <div class="sc-two">
             <div class="sc-field">
               <label for="scPickupTime">Pickup time</label>
-              <input
-                type="time"
-                id="scPickupTime"
-                bind:value={pickupTime}
-                min={returnConflict ? minPickupTime || undefined : undefined}
-                required
-              />
+              <select id="scPickupTime" bind:value={pickupTime} required>
+                <option value="" disabled>Choose a pickup time</option>
+                {#each ALL_TIME_SLOTS as t (t.value)}
+                  <option value={t.value} disabled={isPickupTimeDisabled(t.value)}>
+                    {t.label}{isPickupTimeDisabled(t.value) ? " — unavailable" : ""}
+                  </option>
+                {/each}
+              </select>
               {#if returnConflict}
                 <small class="sc-muted">
                   {minPickupTime
-                    ? `Must be ${minPickupTime} or later (dress returns that day).`
-                    : "This dress returns too late that day for same-day pickup. Pick another date."}
+                    ? `Only ${formatTimeLabel(minPickupTime)} or later is available (dress returns that day).`
+                    : "This dress returns too late that day for same-day pickup. Please pick another date."}
                 </small>
               {/if}
             </div>
             <div class="sc-field">
               <label for="scReturnTime">Return time</label>
-              <input type="time" id="scReturnTime" bind:value={returnTime} required />
+              <select id="scReturnTime" bind:value={returnTime} required>
+                <option value="" disabled>Choose a return time</option>
+                {#each ALL_TIME_SLOTS as t (t.value)}
+                  <option value={t.value}>{t.label}</option>
+                {/each}
+              </select>
               <small class="sc-muted">
                 What time will you return the dress on {returnDateLabel || "your return date"}?
               </small>

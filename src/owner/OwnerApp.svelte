@@ -80,6 +80,16 @@
     }
   }
 
+  async function handleTimesChange(id, pickupTime, returnTime) {
+    try {
+      await api("/api/bookings", { method: "PATCH", body: JSON.stringify({ id, pickupTime, returnTime }) });
+      await load();
+    } catch (e) {
+      alert(e.message);
+      await load();
+    }
+  }
+
   async function handleDeleteBooking(id) {
     try {
       await api("/api/bookings", { method: "DELETE", body: JSON.stringify({ id }) });
@@ -193,6 +203,7 @@
               {bookings}
               onRefresh={load}
               onStatusChange={handleStatusChange}
+              onTimesChange={handleTimesChange}
               onDelete={handleDeleteBooking}
             />
           </div>

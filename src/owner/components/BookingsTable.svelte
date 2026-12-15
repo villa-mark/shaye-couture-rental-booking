@@ -1,13 +1,46 @@
 <script>
   import { downloadBookingsCsv } from "../../lib/csv.js";
+  import BookingTimeEditor from "./BookingTimeEditor.svelte";
 
-  let { bookings, onRefresh, onStatusChange, onDelete } = $props();
+  let { bookings, onRefresh, onStatusChange, onTimesChange, onDelete } = $props();
 
   let search = $state("");
   let filter = $state("all");
   let pendingIds = $state(new Set());
   let deletingIds = $state(new Set());
+  let savingTimeIds = $state(new Set());
   let isMobile = $state(false);
+
+  function formatTimeLabel(value) {
+    const [h, m] = value.split(":").map(Number);
+    const period = h < 12 ? "AM" : "PM";
+    const displayHour = h % 12 === 0 ? 12 : h % 12;
+    return `${displayHour}:${String(m).padStart(2, "0")} ${period}`;
+  }
+
+  const TIME_SLOTS = Array.from({ length: 48 }, (_, i) => {
+    const h = Math.floor(i / 2);
+    const m = i % 2 === 0 ? "00" : "30";
+    const value = `${String(h).padStart(2, "0")}:${m}`;
+    return { value, label: formatTimeLabel(value) };
+  });
+
+  // Many bookings (ones migrated from the pre-existing spreadsheets, plus a
+  // few early live bookings from before pickup/return time fields existed)
+  // have no recorded pickupTime/returnTime at all. Without a return time,
+  // the same-day-turnover conflict check can't verify a safe gap and blocks
+  // the whole return day — filling it in here lets same-day rebooking open
+  // up for those bookings without needing a new booking submission.
+  async function saveTimes(x, pickupTime, returnTime) {
+    savingTimeIds = new Set(savingTimeIds).add(x.id);
+    try {
+      await onTimesChange(x.id, pickupTime, returnTime);
+    } finally {
+      const next = new Set(savingTimeIds);
+      next.delete(x.id);
+      savingTimeIds = next;
+    }
+  }
 
   $effect(() => {
     const mq = window.matchMedia("(max-width: 768px)");
@@ -115,6 +148,13 @@
                 Pickup: {x.pickupDate}
                 <small>Event: {x.eventDate}</small>
                 <small>Return: {x.returnDate}</small>
+                <BookingTimeEditor
+                  pickupTime={x.pickupTime}
+                  returnTime={x.returnTime}
+                  slots={TIME_SLOTS}
+                  saving={savingTimeIds.has(x.id)}
+                  onSave={(pickupTime, returnTime) => saveTimes(x, pickupTime, returnTime)}
+                />
               {/if}
             </td>
             <td>
@@ -182,6 +222,13 @@
           <div class="card-row">
             <span class="label">Dates</span>
             <span>Pickup {x.pickupDate} · Event {x.eventDate} · Return {x.returnDate}</span>
+            <BookingTimeEditor
+              pickupTime={x.pickupTime}
+              returnTime={x.returnTime}
+              slots={TIME_SLOTS}
+              saving={savingTimeIds.has(x.id)}
+              onSave={(pickupTime, returnTime) => saveTimes(x, pickupTime, returnTime)}
+            />
           </div>
           <div class="card-row">
             <span class="label">Address</span>

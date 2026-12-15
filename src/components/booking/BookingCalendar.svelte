@@ -1,6 +1,7 @@
 <script>
   import { iso, parseIso, todayStart, plusDays, formatLong } from "../../lib/date.js";
   import { api } from "../../lib/api.js";
+  import { bookingUi } from "../../lib/stores/booking.svelte.js";
 
   const MIN_TURNAROUND_HOURS = 5;
 
@@ -20,7 +21,13 @@
     return x;
   }
 
+  // The booking modal is always in the DOM (just CSS-hidden when closed), so
+  // this component never remounts between bookings. Refetch every time the
+  // modal actually opens, not just once on first page load — otherwise a
+  // booking just created in this same session wouldn't show as unavailable
+  // the next time someone opens the form.
   $effect(() => {
+    if (!bookingUi.modalOpen) return;
     api("/api/availability")
       .then((d) => {
         confirmedBookings = d.bookings || [];
@@ -28,19 +35,47 @@
       .catch(() => {});
   });
 
+  function minutesOf(timeStr) {
+    const m = /^(\d{1,2}):(\d{2})/.exec(timeStr || "");
+    if (!m) return null;
+    return Number(m[1]) * 60 + Number(m[2]);
+  }
+  // Whether a valid same-day pickup time can even exist after this return
+  // time (e.g. a 22:00 return leaves no later slot that same day).
+  function hasRoomForGapAfter(returnTimeStr) {
+    const mins = minutesOf(returnTimeStr);
+    return mins !== null && mins + MIN_TURNAROUND_HOURS * 60 < 24 * 60;
+  }
+  // Whether a valid same-day return time can even exist before this pickup
+  // time (e.g. a 02:00 pickup leaves no earlier slot that same day).
+  function hasRoomForGapBefore(pickupTimeStr) {
+    const mins = minutesOf(pickupTimeStr);
+    return mins !== null && mins - MIN_TURNAROUND_HOURS * 60 >= 0;
+  }
+
   // Classifies a day for the given dress: "free" (pick any time), "limited"
   // (the dress returns that exact day — still selectable, but the pickup
   // time must be >= MIN_TURNAROUND_HOURS after the recorded return time),
   // or "busy" (genuinely overlaps an existing confirmed rental, or touches a
   // boundary day with no recorded return time to verify a safe gap).
+  // A day can touch more than one non-declined booking of the same dress
+  // (e.g. overlapping test/legacy data) — scan all of them rather than
+  // stopping at the first match, same as the backend's findDressConflict.
+  // Any genuine overlap, or any boundary touch with an unverifiable/too-late
+  // gap, makes the day busy outright. Among boundary touches that do allow a
+  // same-day turnover, the one with the latest return time is the strictest
+  // and is what actually governs the pickup-time cutoff, so that's the
+  // conflict kept for display.
   function dayStatus(date) {
     const key = iso(date);
     const end = plusDays(date, duration - 1);
     const endKey = iso(end);
+    let strictestReturnTouch = null; // new pickup day == an existing return day
+    let strictestPickupTouch = null; // new return day == an existing pickup day
     for (const x of confirmedBookings) {
       if (
         x.type === "Fitting" ||
-        x.status !== "Confirmed" ||
+        x.status === "Declined" ||
         x.dress !== dressName ||
         !x.pickupDate ||
         !x.returnDate ||
@@ -48,21 +83,31 @@
       ) {
         continue;
       }
-      const touchesAtReturn = key === x.returnDate; // new pickup day == existing return day
-      const touchesAtPickup = endKey === x.pickupDate; // new return day == existing pickup day
+      const touchesAtReturn = key === x.returnDate;
+      const touchesAtPickup = endKey === x.pickupDate;
       if (touchesAtReturn && !touchesAtPickup) {
         // Pure boundary touch: the only shared day is x's return day, which
         // is this new booking's pickup day. Verifiable with a time gap.
-        return { status: x.returnTime ? "limited" : "busy", conflict: x };
+        const limited = x.returnTime && hasRoomForGapAfter(x.returnTime);
+        if (!limited) return { status: "busy", conflict: null };
+        if (!strictestReturnTouch || x.returnTime > strictestReturnTouch.returnTime) strictestReturnTouch = x;
+        continue;
       }
       if (touchesAtPickup && !touchesAtReturn) {
         // Mirror: the only shared day is x's pickup day, which is this new
-        // booking's return day. The actual gap needs this new booking's
-        // return time too, checked again at submit time in the form.
-        return { status: x.pickupTime ? "limited" : "busy", conflict: x };
+        // booking's return day. The actual gap needs this new booking's own
+        // return time too, re-checked at submit time once that's entered.
+        const limited = x.pickupTime && hasRoomForGapBefore(x.pickupTime);
+        if (!limited) return { status: "busy", conflict: null };
+        if (!strictestPickupTouch || x.pickupTime < strictestPickupTouch.pickupTime) strictestPickupTouch = x;
+        continue;
       }
       return { status: "busy", conflict: null };
     }
+    // The return-touch conflict is what actually governs the pickup-time
+    // dropdown in BookingModal, so prefer it for the displayed warning.
+    if (strictestReturnTouch) return { status: "limited", conflict: strictestReturnTouch };
+    if (strictestPickupTouch) return { status: "limited", conflict: strictestPickupTouch };
     return { status: "free", conflict: null };
   }
 
@@ -153,8 +198,8 @@
     <span><i class="sc-cal-dot"></i>Unavailable</span>
   </div>
   <div class="sc-cal-note">
-    Grey dates cannot be selected. Dates shown as unavailable in this preview are examples; confirmed
-    rentals are blocked for the selected dress.
+    Grey dates cannot be selected. Any pending or confirmed request for the selected dress blocks its
+    dates until it's declined.
   </div>
   {#if returnConflict}
     <div class="sc-cal-warning">
